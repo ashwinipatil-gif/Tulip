@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tulip Garden</title>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@700&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing:border-box; margin:0; }
+  html, body { height:100%; overflow:hidden; }
+  /* Twilight: deep navy -> indigo -> plum, with a warm peach glow at the horizon.
+     Cool background makes the warm tulips (pink, coral, yellow) stand out. */
+  body {
+    background:
+      radial-gradient(ellipse 85% 45% at 50% 100%, rgba(255,150,115,.42) 0%, rgba(255,150,115,0) 70%),
+      linear-gradient(180deg, #070d2b 0%, #1a1860 42%, #4b1f7a 72%, #7a2a6e 100%);
+    font-family: "Nunito", system-ui, sans-serif;
+  }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; }
+  .pill {
+    position:fixed; z-index:2; pointer-events:none; max-width:70vw;
+    padding:.55em 1.15em; border-radius:999px;
+    border:2px solid #ff8fc4; color:#fff2f8;
+    background:rgba(34,12,74,.62);
+    -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px);
+    box-shadow:0 0 16px #ff6fb5aa, inset 0 0 12px #ff6fb555;
+    text-shadow:0 0 8px #ff9ccb;
+    font-size:clamp(12px,1.5vw,17px); line-height:1.25; text-align:center;
+    opacity:0; animation:drift 9s ease-in-out forwards;
+  }
+  @keyframes drift {
+    0%   { opacity:0; transform:translateY(14px) scale(.92); }
+    12%  { opacity:1; transform:translateY(0) scale(1); }
+    85%  { opacity:1; transform:translateY(-26px) scale(1); }
+    100% { opacity:0; transform:translateY(-42px) scale(.98); }
+  }
+  #hint {
+    position:fixed; bottom:16px; left:0; right:0; text-align:center; z-index:2;
+    color:#ffd3e8; font-size:13px; opacity:.85; transition:opacity 1.5s; pointer-events:none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pill { animation-name:fade; }
+    @keyframes fade { 0%{opacity:0} 15%,85%{opacity:1} 100%{opacity:0} }
+  }
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A garden of glowing tulips blooming"></canvas>
+<div id="hint">tap anywhere to plant a tulip</div>
+
+<script>
+/* ---------- EDIT THESE ---------- */
+const AFFIRMATIONS = [
+  "I am enough, exactly as I am",
+  "I deserve gentle things",
+  "I'm growing at my own pace",
+  "My feelings are welcome here",
+  "I choose to be kind to myself",
+  "I am worthy of rest",
+  "I bloom in my own time",
+  "I trust who I'm becoming",
+  "I am proud of how far I've come",
+  "I am allowed to take up space",
+  "I forgive myself and keep going",
+  "I am loved, even on quiet days",
+  "My softness is my strength",
+  "I'm learning, not failing"
+];
+// [dark base, mid, light tip]
+const PALETTES = [
+  ['#b0124f', '#ff4f93', '#ffb8d4'],  // pink
+  ['#d2361c', '#ff7a4d', '#ffc7a3'],  // coral
+  ['#d99100', '#ffd23f', '#fff3ac'],  // yellow
+  ['#5e1a9a', '#c24cd8', '#f2bbff'],  // violet
+  ['#cdb4c4', '#fff0f6', '#ffffff'],  // cream
+  ['#a30e29', '#ef2f4f', '#ff9fae']   // red
+];
+const TULIPS_PER_SCREEN_WIDTH = 14;  // lower number = more tulips
+const MAX_TULIPS = 220;
+const PILL_EVERY_MS = 1800;
+const MAX_PILLS = 6;
+/* -------------------------------- */
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W, H, DPR, U;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight; U = Math.min(W, H) / 900;
+  cv.width = W * DPR; cv.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+resize();
+
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const easeOut = t => 1 - Math.pow(1 - t, 3);
+const easeBack = t => { const c = 1.5; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); };
+const rnd = (a, b) => a + Math.random() * (b - a);
+const nowS = () => performance.now() / 1000;
+
+const ents = [];    // tulips + grass, drawn back to front
+const sparks = [];
+
+/* ---------- creating things ---------- */
+function addTulip(x, yBase, len, sc, delay) {
+  const t = {
+    kind: 't', x, y: yBase, len, sc, t0: nowS() + delay,
+    pal: PALETTES[(Math.random() * PALETTES.length) | 0],
+    lean: rnd(-0.18, 0.18), ph: rnd(0, 6), hx: 0, hy: 0, bloom: 0,
+    leaves: [{ side: -1, L: rnd(0.45, 0.7) * len, bend: rnd(0.25, 0.5) },
+             { side: 1,  L: rnd(0.45, 0.7) * len, bend: rnd(0.25, 0.5) }]
+  };
+  ents.push(t);
+  return t;
+}
+function addBlade(x, y, h, sc) {
+  ents.push({ kind: 'g', x, y, h, w: rnd(2.5, 5) * sc, bend: rnd(-0.4, 0.4), ph: rnd(0, 6), t0: nowS() + rnd(0.5, 5) });
+}
+function sortEnts() { ents.sort((a, b) => a.y - b.y); }
+
+function plantGarden() {
+  ents.length = 0;
+  const n = Math.round(clamp(W / TULIPS_PER_SCREEN_WIDTH, 30, 110));
+  for (let i = 0; i < n; i++) {
+    const depth = Math.random();               // 0 = far/high, 1 = near/low
+    const yBase = H * (0.68 + 0.28 * depth);
+    const sc = U * (0.55 + 0.7 * depth);
+    const topY = H * rnd(0.14, 0.7);
+    const len = Math.max(yBase - topY, 100 * sc);
+    addTulip(((i + rnd(0.1, 0.9)) / n) * W, yBase, len, sc, rnd(0, 9));
+  }
+  const blades = Math.round(W / 5);
+  for (let i = 0; i < blades; i++) {
+    const depth = Math.random(), sc = U * (0.5 + 0.7 * depth);
+    addBlade(rnd(0, W), H * (0.66 + 0.33 * depth), rnd(40, 150) * sc, sc);
+  }
+  sortEnts();
+}
+
+function plantAt(x, y) {
+  const yBase = H * rnd(0.82, 0.95), sc = U * rnd(0.95, 1.25);
+  addTulip(x, yBase, Math.max(yBase - y, 110 * sc), sc, 0);
+  const tulips = ents.filter(e => e.kind === 't');
+  if (tulips.length > MAX_TULIPS) ents.splice(ents.indexOf(tulips[0]), 1);
+  sortEnts();
+}
+
+/* ---------- drawing ---------- */
+function drawHead(x, y, R, b, pal, rot) {
+  const eb = easeBack(clamp(b)), size = R * (0.32 + 0.68 * eb);
+  const w = size * 0.5, h = size * 1.1, open = 0.4 * eb;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+  ctx.shadowColor = pal[1]; ctx.shadowBlur = 10 * (0.4 + b);
+  [-1, 1].forEach(s => {                       // back petals
+    ctx.save(); ctx.rotate(s * open);
+    const gr = ctx.createLinearGradient(0, 0, 0, -h);
+    gr.addColorStop(0, pal[0]); gr.addColorStop(1, pal[1]);
+    ctx.beginPath(); ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(s * w * 1.05, -h * 0.1, s * w * 0.95, -h * 0.8, s * w * 0.15, -h * 1.02);
+    ctx.bezierCurveTo(-s * w * 0.2, -h * 0.6, -s * w * 0.3, -h * 0.15, 0, 0);
+    ctx.fillStyle = gr; ctx.fill();
+    ctx.restore();
+  });
+  const gr = ctx.createLinearGradient(0, 0, 0, -h);   // front petal
+  gr.addColorStop(0, pal[0]); gr.addColorStop(0.55, pal[1]); gr.addColorStop(1, pal[2]);
+  ctx.beginPath(); ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(-w * 1.0, -h * 0.15, -w * 0.9, -h * 0.8, 0, -h * 1.06);
+  ctx.bezierCurveTo(w * 0.9, -h * 0.8, w * 1.0, -h * 0.15, 0, 0);
+  ctx.fillStyle = gr; ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(255,255,255,.22)'; ctx.lineWidth = 1.2;   // soft highlight
+  ctx.beginPath(); ctx.moveTo(-w * 0.35, -h * 0.2); ctx.quadraticCurveTo(-w * 0.45, -h * 0.55, -w * 0.12, -h * 0.9); ctx.stroke();
+  ctx.restore();
+}
+
+function drawBlade(l, h, x, y, side, bend, w, sway) {
+  const tx = x + side * bend * h * 1.3 + sway, ty = y - h, cx = x + side * bend * h * 0.9 + sway * 0.4;
+  const gr = ctx.createLinearGradient(0, y, 0, ty);
+  gr.addColorStop(0, '#0f6b4a'); gr.addColorStop(1, '#6fe0a0');
+  ctx.beginPath(); ctx.moveTo(x - w, y);
+  ctx.quadraticCurveTo(cx - w * 0.4, y - h * 0.55, tx, ty);
+  ctx.quadraticCurveTo(cx + w * 0.7, y - h * 0.55, x + w, y);
+  ctx.fillStyle = gr; ctx.fill();
+}
+
+function drawTulip(t, time) {
+  const age = time - t.t0; if (age <= 0) return;
+  const g = easeOut(clamp(age / 2.2)), sw = Math.sin(time * 1.1 + t.ph) * 6 * t.sc;
+  const topX = t.x + t.lean * t.len * g + sw, topY = t.y - t.len * g;
+  const cx = t.x + (topX - t.x) * 0.2, cy = t.y - (t.y - topY) * 0.6;
+  // leaves
+  const lk = easeOut(clamp((age - 0.3) / 1.6));
+  if (lk > 0) t.leaves.forEach(l => drawBlade(l, l.L * lk, t.x, t.y, l.side, l.bend, 7 * t.sc, sw * 0.4 * lk));
+  // stem
+  ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.quadraticCurveTo(cx, cy, topX, topY);
+  ctx.strokeStyle = '#2fae78'; ctx.lineWidth = 3.4 * t.sc * 1.4; ctx.lineCap = 'round'; ctx.stroke();
+  // flower
+  if (g > 0.55) {
+    const b = clamp((age - 2.0) / 1.6), rot = Math.atan2(topY - cy, topX - cx) + Math.PI / 2;
+    drawHead(topX, topY, 78 * t.sc, b, t.pal, rot);
+    t.hx = topX; t.hy = topY; t.bloom = b;
+    if (b > 0.3 && Math.random() < 0.03) sparks.push({
+      x: topX + rnd(-25, 25) * t.sc, y: topY - rnd(10, 60) * t.sc,
+      vx: rnd(-6, 6), vy: rnd(-22, -8), life: 0, max: rnd(2, 4), r: rnd(1.2, 2.5), c: t.pal[2]
+    });
+  }
+}
+
+function drawEnt(e, time) {
+  if (e.kind === 't') return drawTulip(e, time);
+  const k = easeOut(clamp((time - e.t0) / 1.4)); if (k <= 0) return;
+  drawBlade(null, e.h * k, e.x, e.y + 3, 1, e.bend, e.w, Math.sin(time * 1.3 + e.ph) * 7 * k);
+}
+
+let last = performance.now(), ambient = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const time = now / 1000;
+  ctx.clearRect(0, 0, W, H);
+  // darker ground fades in toward the bottom
+  const gg = ctx.createLinearGradient(0, H * 0.6, 0, H);
+  gg.addColorStop(0, 'rgba(6,8,28,0)'); gg.addColorStop(1, 'rgba(6,8,28,.7)');
+  ctx.fillStyle = gg; ctx.fillRect(0, H * 0.6, W, H * 0.4);
+
+  ents.forEach(e => drawEnt(e, time));
+
+  // fireflies
+  ambient += dt;
+  if (ambient > 0.15) { ambient = 0; sparks.push({ x: rnd(0, W), y: rnd(H * 0.3, H), vx: rnd(-8, 8), vy: rnd(-18, -6), life: 0, max: rnd(3, 6), r: rnd(1, 2.2), c: '#ffe08a' }); }
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i]; s.life += dt;
+    if (s.life > s.max) { sparks.splice(i, 1); continue; }
+    s.x += s.vx * dt; s.y += s.vy * dt;
+    ctx.globalAlpha = Math.sin(Math.PI * s.life / s.max);
+    ctx.fillStyle = s.c; ctx.shadowColor = s.c; ctx.shadowBlur = 8;
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  requestAnimationFrame(frame);
+}
+
+/* ---------- affirmations ---------- */
+let recent = [];
+function say() {
+  if (document.querySelectorAll('.pill').length >= MAX_PILLS) return;
+  const pool = AFFIRMATIONS.filter(a => !recent.includes(a));
+  const text = pool[(Math.random() * pool.length) | 0];
+  recent.push(text); if (recent.length > 6) recent.shift();
+  const el = document.createElement('div');
+  el.className = 'pill'; el.textContent = text;
+  el.style.left = Math.min(rnd(0.03, 0.9) * W, W - 280) + 'px';
+  el.style.top = rnd(0.06, 0.5) * H + 'px';
+  el.addEventListener('animationend', () => el.remove());
+  document.body.appendChild(el);
+}
+setInterval(say, PILL_EVERY_MS);
+
+/* ---------- start + interaction ---------- */
+plantGarden(); say();
+requestAnimationFrame(frame);
+addEventListener('pointerdown', e => {
+  plantAt(e.clientX, e.clientY); say();
+  document.getElementById('hint').style.opacity = 0;
+});
+setTimeout(() => document.getElementById('hint').style.opacity = 0, 6000);
+let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { resize(); plantGarden(); }, 250); });
+</script>
+</body>
+</html>
